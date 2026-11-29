@@ -17,6 +17,7 @@ Then estimate each portion and its calories and macronutrients. Judge size from 
 Reply with only JSON in this shape:
 {"seen":"one sentence describing what you see, before you name anything","meal_name":"short name, 2-5 words","items":[{"name":"grilled chicken breast","portion":"1 fillet (150 g)","kcal":250,"protein_g":46,"carbs_g":0,"fat_g":6}],"confidence":"low|medium|high","notes":"one short sentence on the biggest assumption you made, naming the other food it might be if you're unsure","rating":4,"advice":"one short, friendly, specific sentence on how to make this meal better for their goal, or what to pair it with"}
 "rating" is a whole number from 1 to 5 for how good this meal is for this person: 5 = balanced whole foods with plenty of protein and vegetables at a sensible portion for their goal; 3 = fine but missing something (protein, vegetables or fiber) or a bit large; 1 = mostly fried, sugary or ultra-processed food, or a portion far too big for their goal. Be honest, not harsh: an ordinary home-cooked meal is usually a 3 or 4.
+Before you answer, check that every item name agrees with what you described in "seen" and with meal_name, and that the kcal fit that food (a paratha is never priced as a roti).
 If there is no food or drink, reply {"error":"no food found"}.`;
 
 const COACH_INSTRUCTIONS = `You are a friendly, practical nutrition coach. Here is a person's goal, daily targets and the last 7 days of food they logged:
