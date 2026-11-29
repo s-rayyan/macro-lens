@@ -302,6 +302,12 @@ textarea.in{resize:vertical;min-height:72px}
 .disclaimer{font-size:.74rem;color:var(--muted);text-align:center}
 
 /* ---------- polish ---------- */
+.fix>summary{cursor:pointer;font-weight:700;list-style:none;display:flex;align-items:center;gap:8px;color:var(--ink)}
+.fix>summary::-webkit-details-marker{display:none}
+.fix>summary::before{content:"";width:8px;height:8px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(-45deg);transition:transform .2s;margin-right:2px}
+.fix[open]>summary::before{transform:rotate(45deg)}
+.fix[open]>summary{margin-bottom:10px}
+.fix .btn svg{width:18px;height:18px}
 h1{font-size:1.85rem;letter-spacing:-.02em}
 .card h2{font-size:1.25rem}
 .card{border-radius:22px}
@@ -775,7 +781,7 @@ function vLog() {
     h += `<label class="f" for="note">What did you eat?<span class="hint">Include amounts if you know them, e.g. "2 scrambled eggs, 2 slices sourdough toast with butter, black coffee"</span>
       <textarea class="in" id="note" data-f="note" rows="4">${esc(d.note)}</textarea></label>`;
   } else {
-    h += `<label class="f" for="note">Anything the photo can't show? <span class="hint">Optional. e.g. "cooked in olive oil", "oat milk, 16 oz", "half eaten"</span>
+    h += `<label class="f" for="note">Anything the photo can't show? <span class="hint">Optional. e.g. "2 aloo parathas", "cooked in ghee", "oat milk, 16 oz", "half eaten"</span>
       <textarea class="in" id="note" data-f="note" rows="2">${esc(d.note)}</textarea></label>`;
   }
   h += typeChips(d);
@@ -823,6 +829,11 @@ function resultView(d) {
     ${d.result.notes ? `<p class="small" style="font-family:var(--f-body);padding-top:10px">${esc(d.result.notes)}</p>` : ''}
     <p class="small muted" style="font-family:var(--f-body);padding-top:6px">*Based on ${tg.isDefault ? 'a default 2,000 kcal day. Build a plan for personal targets.' : `your plan: ${tg.kcal.toLocaleString()} kcal, ${tg.protein} g protein, ${tg.carbs} g carbs, ${tg.fat} g fat.`}</p>
   </div>`;
+  if (d.source !== 'manual' && S.ai.state !== 'none') h += `<details class="card fix"${d.error ? ' open' : ''}><summary>Wrong food or portion?</summary>
+    <label class="f" for="fixNote">Tell it what this really is<span class="hint">e.g. "2 aloo parathas and a 2-egg masala omelette, cooked in ghee"</span>
+      <textarea class="in" id="fixNote" data-f="note" rows="2">${esc(d.note)}</textarea></label>
+    ${d.error ? `<p class="err">${esc(d.error)}</p>` : ''}
+    <div><button class="btn primary" data-act="analyze">${ICON.spark}Re-estimate</button></div></details>`;
   h += typeChips(d);
   h += `<div class="grid2"><button class="btn ghost" data-act="resetDraft">Discard</button><button class="btn primary" data-act="saveMeal" ${d.result.items.length ? '' : 'disabled'}>Save to ${S.date === todayKey() ? 'today' : esc(fmtLong(S.date))}</button></div>`;
   return h;
@@ -1206,7 +1217,7 @@ async function analyze() {
     d.result = normalize(r); d.scale = 1; d.status = 'result';
   } catch (e) {
     if (S.draft !== d) return;
-    d.status = 'idle';
+    d.status = d.result && d.source !== 'manual' ? 'result' : 'idle';
     if (e?.code !== 'cancelled') d.error = errCopy(e?.code);
   }
   if (S.view === 'log') { render(); window.scrollTo(0, 0); }
