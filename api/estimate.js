@@ -18,7 +18,10 @@ Reply with only JSON in this shape:
 {"seen":"one sentence describing what you see, before you name anything","meal_name":"short name, 2-5 words","items":[{"name":"grilled chicken breast","portion":"1 fillet (150 g)","kcal":250,"protein_g":46,"carbs_g":0,"fat_g":6}],"confidence":"low|medium|high","notes":"one short sentence on the biggest assumption you made, naming the other food it might be if you're unsure","rating":4,"advice":"one short, friendly, specific sentence on how to make this meal better for their goal, or what to pair it with"}
 "rating" is a whole number from 1 to 5 for how good this meal is for this person: 5 = balanced whole foods with plenty of protein and vegetables at a sensible portion for their goal; 3 = fine but missing something (protein, vegetables or fiber) or a bit large; 1 = mostly fried, sugary or ultra-processed food, or a portion far too big for their goal. Be honest, not harsh: an ordinary home-cooked meal is usually a 3 or 4.
 Before you answer, check that every item name agrees with what you described in "seen" and with meal_name, and that the kcal fit that food (a paratha is never priced as a roti).
-If there is no food or drink, reply {"error":"no food found"}.`;
+Always give your best guess when anything in the photo could be food or drink, even if it is blurry, dark, cropped, very close up, half eaten, in a lunch box or takeaway container, wrapped, or hard to identify: use confidence "low" and say in notes what else it might be. If they wrote a note saying what the food is, always estimate that food.
+Only if the photo clearly shows no food or drink at all (for example only a person, a room, a screen or a document), reply {"error":"no food found"}.`;
+
+const SECOND_LOOK = `A first look at this photo found no food. Look again carefully: people photograph their meals close up, in dim light, half eaten, in containers or on the go. If anything could be food or drink, estimate it as your best guess with confidence "low".`;
 
 const COACH_INSTRUCTIONS = `You are a friendly, practical nutrition coach. Here is a person's goal, daily targets and the last 7 days of food they logged:
 
@@ -139,6 +142,22 @@ async function run(kind, parts, key, json, override) {
   throw last || new Error('no model available');
 }
 
+// Models sometimes wrap the answer in a list or another object, or call the
+// list "foods"; turn those back into {items:[...], ...}.
+function unwrap(r) {
+  if (Array.isArray(r)) r = r.length === 1 && r[0] && typeof r[0] === 'object' && !('kcal' in r[0]) ? r[0] : { items: r };
+  if (!r || typeof r !== 'object') return null;
+  if (!Array.isArray(r.items)) {
+    const inner = ['meal', 'result', 'estimate', 'data'].map(k => r[k]).find(v => v && typeof v === 'object' && !Array.isArray(v));
+    if (inner && (Array.isArray(inner.items) || Array.isArray(inner.foods))) r = { ...r, ...inner };
+    const list = ['foods', 'food_items', 'dishes'].map(k => r[k]).find(Array.isArray);
+    if (list) r = { ...r, items: list };
+  }
+  if (Array.isArray(r.items)) r.items = r.items.filter(i => i && typeof i === 'object' && (i.name || i.kcal));
+  return r;
+}
+const hasFood = r => r && Array.isArray(r.items) && r.items.length > 0;
+
 function parseJson(text) {
   try { return JSON.parse(text); } catch {}
   const a = text.indexOf('{'), b = text.lastIndexOf('}');
@@ -170,9 +189,23 @@ export async function estimate(body, env = {}) {
       const goal = String(body.goal || '').replace(/["\n\r]/g, ' ').slice(0, 300).trim();
       if (goal) parts[parts.length - 1].text += `\n\nTheir goal and daily targets, to judge the rating and advice against: ${goal}.`;
       const text = await run('meal', parts, key, true, env.GEMINI_MODEL);
-      const r = parseJson(text);
-      if (!r) return { status: 502, data: { error: 'invalid_json' } };
-      if (r.error || !Array.isArray(r.items) || !r.items.length) return { status: 422, data: { error: 'no_food' } };
+      let r = unwrap(parseJson(text));
+      if (!hasFood(r)) {
+        console.log(JSON.stringify({ no_food: 'first', reply: text.slice(0, 300) }));
+        // a typed description the model says isn't food (e.g. "hello") stays that way
+        if (body.source !== 'photo' && r?.error) return { status: 422, data: { error: 'no_food' } };
+        // Fast models sometimes give up on hard photos, or reply in a broken
+        // shape, so take one more look with the stronger model before saying
+        // there's no food.
+        const again = parts.map(p => p.text ? { text: `${p.text}\n\n${body.source === 'photo' ? SECOND_LOOK : ''}` } : p);
+        const text2 = await run('meal', again, key, true, 'gemini-flash-latest').catch(e => { console.log(JSON.stringify({ no_food: 'retry_failed', status: e.status })); return ''; });
+        const r2 = unwrap(parseJson(text2));
+        if (hasFood(r2)) r = r2;
+        else {
+          if (text2) console.log(JSON.stringify({ no_food: 'second', reply: text2.slice(0, 300) }));
+          return r || text2 ? { status: 422, data: { error: 'no_food' } } : { status: 502, data: { error: 'invalid_json' } };
+        }
+      }
       return { status: 200, data: r };
     }
     if (body.kind === 'coach') {
