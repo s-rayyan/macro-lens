@@ -302,6 +302,17 @@ textarea.in{resize:vertical;min-height:72px}
 .disclaimer{font-size:.74rem;color:var(--muted);text-align:center}
 
 /* ---------- polish ---------- */
+.hdr-r{display:flex;align-items:center;gap:8px}
+.brand b,.sync{white-space:nowrap}
+.hdr-r{min-width:0}
+@media (max-width:360px){.sync>span{display:none}.sync{padding:5px 8px}}
+.iconbtn{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;padding:0;color:var(--muted);cursor:pointer;background:color-mix(in srgb,var(--surface) 75%,transparent);border:1px solid color-mix(in srgb,var(--line) 80%,transparent)}
+.iconbtn:hover{color:var(--ink)}
+.iconbtn:active{transform:scale(.92)}
+.iconbtn svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.iconbtn.spin1 svg{animation:spin1 .6s ease-out}
+@keyframes spin1{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.iconbtn.spin1 svg{animation:none}}
 .pastday{margin:0 0 12px}.pastday .linkbtn{color:inherit;font-weight:700;font-size:inherit}
 .fix>summary{cursor:pointer;font-weight:700;list-style:none;display:flex;align-items:center;gap:8px;color:var(--ink)}
 .fix>summary::-webkit-details-marker{display:none}
@@ -421,7 +432,10 @@ div.thumb{background:linear-gradient(145deg,var(--accent-soft),var(--surface-2))
 <div class="app">
   <div class="brand">
     <b><span class="lens" aria-hidden="true"></span>Macro Lens</b>
-    <span class="sync" id="sync"><i></i><span>This device</span></span>
+    <div class="hdr-r">
+      <span class="sync" id="sync"><i></i><span>This device</span></span>
+      <button class="iconbtn" id="refreshBtn" data-act="refresh" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg></button>
+    </div>
   </div>
   <main id="view" aria-live="polite"></main>
 </div>
@@ -1334,6 +1348,16 @@ document.addEventListener('click', e => {
     case 'eraseNo': S.eraseAsk = false; render(); break;
     case 'eraseYes': eraseAll(); break;
     case 'export': exportData(); break;
+    case 'refresh': {
+      $('#refreshBtn').classList.add('spin1');
+      // keep a meal you're in the middle of logging; otherwise reload the
+      // whole page, which also picks up a newer version of the app
+      if (d && (d.status === 'analyzing' || d.url || d.note || d.source === 'manual')) {
+        loadLocal(); render(); toast('Refreshed');
+        setTimeout(() => $('#refreshBtn').classList.remove('spin1'), 600);
+      } else location.reload();
+      break;
+    }
   }
 });
 document.addEventListener('input', e => {
