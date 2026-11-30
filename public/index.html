@@ -302,6 +302,7 @@ textarea.in{resize:vertical;min-height:72px}
 .disclaimer{font-size:.74rem;color:var(--muted);text-align:center}
 
 /* ---------- polish ---------- */
+.pastday{margin:0 0 12px}.pastday .linkbtn{color:inherit;font-weight:700;font-size:inherit}
 .fix>summary{cursor:pointer;font-weight:700;list-style:none;display:flex;align-items:center;gap:8px;color:var(--ink)}
 .fix>summary::-webkit-details-marker{display:none}
 .fix>summary::before{content:"";width:8px;height:8px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(-45deg);transition:transform .2s;margin-right:2px}
@@ -491,7 +492,7 @@ const ICON = {
 /* ---------- state ---------- */
 const S = {
   profile: null, weights: [], days: {},
-  view: 'today', date: todayKey(),
+  view: 'today', date: todayKey(), shownToday: todayKey(),
   mode: 'local', loading: true, syncNote: '',
   ai: { sample: null, images: false, state: 'pending' },
   draft: null, form: null, formErr: '',
@@ -760,6 +761,7 @@ function vLog() {
   const toDay = S.date === todayKey() ? 'Today' : fmtLong(S.date);
   let h = `<div class="row between"><div><div class="eyebrow">Log to ${esc(toDay)}</div><h1>${d.status === 'result' ? 'Check the estimate' : d.source === 'text' ? 'Describe your meal' : d.source === 'manual' ? 'Enter a meal' : 'Snap your meal'}</h1></div>
     ${d.status !== 'idle' || d.url || d.source !== 'photo' ? '<button class="btn small ghost" data-act="resetDraft">Start over</button>' : ''}</div>`;
+  if (S.date !== todayKey()) h += `<p class="note warn pastday">This meal will be saved to <b>${esc(fmtLong(S.date))}</b>, not today. <button class="linkbtn" data-act="goToday">Log to today instead</button></p>`;
   const noAI = S.ai.state === 'none';
   if (d.status === 'result') return h + resultView(d);
   if (d.source === 'photo') {
@@ -1103,7 +1105,15 @@ function refreshPlanPartials() {
 }
 
 /* ---------- render ---------- */
+// If you were looking at today and midnight passed while the app sat open,
+// move to the new today, so meals aren't logged to yesterday by mistake.
+function followToday() {
+  const tk = todayKey();
+  if (S.date === S.shownToday && S.date !== tk) S.date = tk;
+  S.shownToday = tk;
+}
 function render() {
+  followToday();
   const v = S.view;
   const html = v === 'today' ? vToday() : v === 'log' ? vLog() : v === 'progress' ? vProgress() : v === 'goals' ? vGoals() : vPlan();
   $('#view').innerHTML = html;
@@ -1224,6 +1234,7 @@ async function analyze() {
   else if (d.status === 'result') toast('Your estimate is ready. Tap Snap to review it.');
 }
 function saveMeal() {
+  followToday();
   const d = S.draft, s = d.scale || 1;
   const items = d.result.items.filter(i => i.name.trim() || num(i.kcal)).map(i => ({
     name: i.name.trim() || 'Item', portion: (i.portion.trim() + (s !== 1 ? ` ×${s}` : '')).trim(),
@@ -1240,7 +1251,7 @@ function saveMeal() {
   saveDay(k);
   if (d.url) try { URL.revokeObjectURL(d.url); } catch {}
   S.draft = null; S.view = 'today'; render(); window.scrollTo(0, 0);
-  toast(`Logged ${meal.name} · ${meal.kcal} kcal`);
+  toast(`Logged ${meal.name} · ${meal.kcal} kcal${k === todayKey() ? '' : ` to ${fmtLong(k)}`}`);
 }
 
 /* ---------- coach ---------- */
@@ -1374,6 +1385,12 @@ async function importData(file) {
 $('#importFile').addEventListener('change', e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) importData(f); });
 
 initRuntime();
+// Another tab or window changed the data: load it, so a save here can't
+// overwrite a meal logged there. Coming back to the app does the same, since
+// a phone may pause this tab and miss those changes.
+const refresh = () => { loadLocal(); if (S.view !== 'plan') render(); };
+window.addEventListener('storage', e => { if (e.key === LS || e.key === null) refresh(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh(); });
 })();
 </script>
 </body>
