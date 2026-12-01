@@ -19,7 +19,10 @@ Reply with only JSON in this shape:
 "rating" is a whole number from 1 to 5 for how good this meal is for this person: 5 = balanced whole foods with plenty of protein and vegetables at a sensible portion for their goal; 3 = fine but missing something (protein, vegetables or fiber) or a bit large; 1 = mostly fried, sugary or ultra-processed food, or a portion far too big for their goal. Be honest, not harsh: an ordinary home-cooked meal is usually a 3 or 4.
 Before you answer, check that every item name agrees with what you described in "seen" and with meal_name, and that the kcal fit that food (a paratha is never priced as a roti).
 Always give your best guess when anything in the photo could be food or drink, even if it is blurry, dark, cropped, very close up, half eaten, in a lunch box or takeaway container, wrapped, or hard to identify: use confidence "low" and say in notes what else it might be. If they wrote a note saying what the food is, always estimate that food.
-Only if the photo clearly shows no food or drink at all (for example only a person, a room, a screen or a document), reply {"error":"no food found"}.`;
+Only if the photo clearly shows no food or drink at all (for example only a person, a room, a screen or a document), reply {"error":"no food found","seen":"a few words on what the photo shows instead"}.`;
+
+// Sent when the person taps "It's food, estimate anyway" after a no-food reply.
+const FORCE = `The person confirms this photo shows food or drink they ate, so it is in the photo even if it is small, dark, blurry, cropped, wrapped or hard to make out. Never reply with an error: identify the most likely food and estimate it, with confidence "low" if you're unsure.`;
 
 const SECOND_LOOK = `A first look at this photo found no food. Look again carefully: people photograph their meals close up, in dim light, half eaten, in containers or on the go. If anything could be food or drink, estimate it as your best guess with confidence "low".`;
 
@@ -156,7 +159,9 @@ function unwrap(r) {
   if (Array.isArray(r.items)) r.items = r.items.filter(i => i && typeof i === 'object' && (i.name || i.kcal));
   return r;
 }
-const hasFood = r => r && Array.isArray(r.items) && r.items.length > 0;
+// At least one item with calories (a model unsure of a non-food photo may list "pixel art, 0 kcal")
+// unless it's confident (water or black coffee really is ~0 kcal)
+const hasFood = r => r && Array.isArray(r.items) && r.items.length > 0 && (r.items.some(i => Number(i.kcal) > 0) || ['medium', 'high'].includes(r.confidence));
 
 function parseJson(text) {
   try { return JSON.parse(text); } catch {}
@@ -181,7 +186,7 @@ export async function estimate(body, env = {}) {
         if (!MIME.has(mime) || !data) return { status: 400, data: { error: 'image_rejected' } };
         if (data.length > 4.4e6) return { status: 413, data: { error: 'too_large' } };
         parts.push({ inline_data: { mime_type: mime, data } });
-        parts.push({ text: `${MEAL_INSTRUCTIONS}\n\nThe attached photo shows food or drink someone is about to eat.${note ? ` They add: "${note}". Trust their note over the photo where they disagree.` : ''}` });
+        parts.push({ text: `${MEAL_INSTRUCTIONS}\n\nThe attached photo shows food or drink someone is about to eat.${note ? ` They add: "${note}". Trust their note over the photo where they disagree.` : ''}${body.force ? `\n\n${FORCE}` : ''}` });
       } else {
         if (!note.trim()) return { status: 400, data: { error: 'no_food' } };
         parts.push({ text: `${MEAL_INSTRUCTIONS}\n\nSomeone describes what they ate: "${note}".` });
@@ -190,20 +195,30 @@ export async function estimate(body, env = {}) {
       if (goal) parts[parts.length - 1].text += `\n\nTheir goal and daily targets, to judge the rating and advice against: ${goal}.`;
       const text = await run('meal', parts, key, true, env.GEMINI_MODEL);
       let r = unwrap(parseJson(text));
-      if (!hasFood(r)) {
+      if (!hasFood(r) && !(body.force && r?.items?.length)) {
         console.log(JSON.stringify({ no_food: 'first', reply: text.slice(0, 300) }));
         // a typed description the model says isn't food (e.g. "hello") stays that way
         if (body.source !== 'photo' && r?.error) return { status: 422, data: { error: 'no_food' } };
         // Fast models sometimes give up on hard photos, or reply in a broken
         // shape, so take one more look with the stronger model before saying
         // there's no food.
-        const again = parts.map(p => p.text ? { text: `${p.text}\n\n${body.source === 'photo' ? SECOND_LOOK : ''}` } : p);
+        const again = parts.map(p => p.text ? { text: `${p.text}\n\n${body.source === 'photo' && !body.force ? SECOND_LOOK : ''}` } : p);
         const text2 = await run('meal', again, key, true, 'gemini-flash-latest').catch(e => { console.log(JSON.stringify({ no_food: 'retry_failed', status: e.status })); return ''; });
         const r2 = unwrap(parseJson(text2));
-        if (hasFood(r2)) r = r2;
+        // When they tapped "estimate anyway", take any listed item, even 0 kcal.
+        const forcedOk = body.force && Array.isArray(r2?.items) && r2.items.length;
+        if (hasFood(r2) || forcedOk) r = r2;
         else {
           if (text2) console.log(JSON.stringify({ no_food: 'second', reply: text2.slice(0, 300) }));
-          return r || text2 ? { status: 422, data: { error: 'no_food' } } : { status: 502, data: { error: 'invalid_json' } };
+          // They typed what it is: if the photo still doesn't show it, estimate from their words.
+          if (body.source === 'photo' && note.trim()) {
+            const text3 = await run('meal', [{ text: `${MEAL_INSTRUCTIONS}\n\nSomeone describes what they ate: "${note}".${goal ? `\n\nTheir goal and daily targets, to judge the rating and advice against: ${goal}.` : ''}` }], key, true, env.GEMINI_MODEL).catch(() => '');
+            const r3 = unwrap(parseJson(text3));
+            if (hasFood(r3)) return { status: 200, data: { ...r3, confidence: 'low', notes: 'Estimated from your note, since the photo was hard to read.' } };
+          }
+          // pass on what the model saw, so the app can say why
+          const seen = String(r2?.seen || r?.seen || r2?.notes || r?.notes || '').slice(0, 160);
+          return r || text2 ? { status: 422, data: { error: 'no_food', ...(seen ? { seen } : {}) } } : { status: 502, data: { error: 'invalid_json' } };
         }
       }
       return { status: 200, data: r };

@@ -302,6 +302,8 @@ textarea.in{resize:vertical;min-height:72px}
 .disclaimer{font-size:.74rem;color:var(--muted);text-align:center}
 
 /* ---------- polish ---------- */
+.nofood{display:flex;flex-direction:column;gap:8px;padding:14px;border-radius:14px;background:color-mix(in srgb,var(--warn) 9%,var(--surface));border:1px solid color-mix(in srgb,var(--warn) 25%,transparent)}
+.nofood .btn{align-self:stretch;justify-content:center}
 .portion{display:flex;flex-direction:column;gap:6px}
 .portion .chips{display:grid;grid-template-columns:repeat(6,1fr);gap:5px}
 .portion .chip{padding:4px 0;min-height:32px;justify-content:center;text-align:center;font-variant-numeric:tabular-nums}
@@ -573,7 +575,7 @@ async function callAI(body, signal) {
     throw {code: e?.name === 'AbortError' ? 'cancelled' : 'offline'};
   }
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw {code: j.error || 'upstream_error'};
+  if (!r.ok) throw {code: j.error || 'upstream_error', seen: j.seen};
   return j;
 }
 function blobToBase64(blob) {
@@ -814,8 +816,10 @@ function vLog() {
   }
   h += typeChips(d);
   if (d.error) h += `<p class="err">${esc(d.error)}</p>`;
+  if (d.noFood) h += `<div class="nofood"><b>Couldn't spot food in this photo</b>${d.seen ? `<span class="small">Gemini saw: ${esc(d.seen.replace(/\.$/, ''))}.</span>` : ''}<span class="small">If it is food, tap <b>It's food, estimate anyway</b>. Saying what it is in the box above makes the estimate better.</span>
+    <button class="btn primary" data-act="force">${ICON.spark}It's food, estimate anyway</button></div>`;
   const can = S.ai.state !== 'none' && (d.source === 'text' || S.ai.images || S.ai.state === 'pending');
-  h += `<div class="row wrap"><button class="btn primary grow" data-act="analyze" ${can ? '' : 'disabled'}>${d.error ? 'Try again' : 'Estimate nutrition'}</button>
+  h += `<div class="row wrap"><button class="btn ${d.noFood ? '' : 'primary '}grow" data-act="analyze" ${can ? '' : 'disabled'}>${d.error || d.noFood ? 'Try again' : 'Estimate nutrition'}</button>
     ${d.source === 'photo' ? `<label for="lib" class="btn">Change photo</label>` : ''}</div>`;
   if (!can) h += `<p class="note warn">AI estimates aren't available in this view. <button class="linkbtn" data-act="manual">Type it in instead</button></p>`;
   h += `</section>`;
@@ -1204,7 +1208,7 @@ async function startPhoto(file) {
   if (!file || !/^image\//.test(file.type || 'image/')) { toast('Choose an image file.'); return; }
   const d = S.draft && S.draft.source === 'photo' && S.draft.status !== 'analyzing' ? S.draft : newDraft('photo');
   if (d.url) try { URL.revokeObjectURL(d.url); } catch {}
-  d.url = URL.createObjectURL(file); d.blob = file; d.thumb = null; d.status = 'idle'; d.error = ''; d.result = null;
+  d.url = URL.createObjectURL(file); d.blob = file; d.thumb = null; d.status = 'idle'; d.error = ''; d.result = null; d.noFood = false;
   S.draft = d; S.view = 'log'; render(); window.scrollTo(0, 0);
   d.prep = shrinkPhoto(d);
   await d.prep;
@@ -1247,15 +1251,16 @@ function normalize(r) {
     advice: String(r.advice || '').slice(0, 240),
   };
 }
-async function analyze() {
+async function analyze(force = false) {
   const d = S.draft;
+  d.noFood = false; d.seen = '';
   if (d.source === 'text' && !d.note.trim()) { d.error = 'Describe what you ate first.'; render(); return; }
   d.status = 'analyzing'; d.error = ''; render();
   const ctl = new AbortController(); d.ctl = ctl;
   try {
     const t = targets();
     const goal = `${t.isDefault ? 'no plan set yet' : t.dir < 0 ? 'losing weight' : t.dir > 0 ? 'gaining weight' : 'maintaining weight'}, ${t.kcal} kcal, ${t.protein} g protein, ${t.carbs} g carbs, ${t.fat} g fat a day; this is their ${d.type}`;
-    const body = {kind: 'meal', source: d.source, note: d.note.trim().slice(0, 800), goal};
+    const body = {kind: 'meal', source: d.source, note: d.note.trim().slice(0, 800), goal, force};
     if (d.source === 'photo') {
       await d.prep;
       if (S.draft !== d || ctl.signal.aborted) throw {code: 'cancelled'};
@@ -1271,6 +1276,8 @@ async function analyze() {
     if (S.draft !== d) return;
     d.status = d.result && d.source !== 'manual' ? 'result' : 'idle';
     if (e?.code !== 'cancelled') d.error = errCopy(e?.code);
+    if (e?.code === 'no_food' && d.source === 'photo' && !force) { d.noFood = true; d.seen = String(e.seen || ''); d.error = ''; }
+    else if (e?.code === 'no_food' && force) d.error = d.note.trim() ? "Still couldn't make it out. Try a different photo, or tap Describe on Today and type what you ate." : "Still couldn't find food in the photo. Type what it is in the box above and tap Try again.";
   }
   if (S.view === 'log') { render(); window.scrollTo(0, 0); }
   else if (d.status === 'result') toast('Your estimate is ready. Tap Snap to review it.');
@@ -1362,6 +1369,7 @@ document.addEventListener('click', e => {
       break;
     }
     case 'analyze': analyze(); break;
+    case 'force': analyze(true); break;
     case 'stop': d?.ctl?.abort(); break;
     case 'setType': d.type = b.dataset.t; document.querySelectorAll('[data-act="setType"]').forEach(x => x.setAttribute('aria-pressed', x.dataset.t === d.type)); break;
     case 'setScale': d.scale = +b.dataset.s; document.querySelectorAll('[data-act="setScale"]').forEach(x => x.setAttribute('aria-pressed', +x.dataset.s === d.scale)); updateTotals(); break;
