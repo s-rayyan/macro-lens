@@ -8,5 +8,9 @@
     "binding": "ASSETS",
     "not_found_handling": "404-page"
   },
+  "kv_namespaces": [
+    // Short-lived transfer codes: the website sends a log, the iPhone app picks it up once.
+    { "binding": "TRANSFER", "id": "6e543c9a83fe4340bf3f1bdca2fadcb8" }
+  ],
   "observability": { "enabled": true }
 }

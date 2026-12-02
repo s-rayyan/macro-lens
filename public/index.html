@@ -78,6 +78,7 @@ button{cursor:pointer}
 .eyebrow{font-size:.7rem;font-weight:700;text-transform:uppercase;letter-spacing:.12em;color:var(--accent);display:flex;align-items:center;gap:6px}
 .eyebrow::before{content:"";width:14px;height:2px;border-radius:2px;background:currentColor;opacity:.7}
 .muted{color:var(--muted)}
+.xcode{font-family:var(--f-display);font-weight:800;font-size:2.1rem;letter-spacing:.18em;text-align:center;padding:12px;border-radius:14px;background:var(--surface-2);font-variant-numeric:tabular-nums;user-select:all;-webkit-user-select:all}
 .small{font-size:.82rem}
 .note{font-size:.84rem;color:var(--muted);background:var(--surface-2);border-radius:10px;padding:10px 12px}
 .note.warn{color:var(--warn)}
@@ -523,6 +524,7 @@ const S = {
   draft: null, form: null, formErr: '',
   coach: { text: '', busy: false, err: '', ctl: null },
   confirmDel: null, eraseAsk: false, wIn: '',
+  xfer: { busy: false, code: '', until: 0, err: '' },
 };
 
 /* ---------- units ---------- */
@@ -1119,8 +1121,18 @@ function vPlan() {
     <button class="btn primary" data-act="savePlan">${S.profile ? 'Save changes' : 'Start my plan'}</button>
   </section>`;
   h += `<p class="disclaimer">Targets are estimates from standard formulas. If you're pregnant, under 18 or managing a health condition, check them with a doctor.</p>`;
+  const x = S.xfer, hasData = !!(S.profile || loggedKeys().length);
+  if (x.code && Date.now() > x.until) { x.code = ''; x.err = 'That code ran out. Make a new one.'; }
   h += `<section class="card"><h2>Your data</h2><p class="muted small">Your meals, weigh-ins and plan are saved in this browser only. Download a backup now and then, and restore it to move to another phone or browser.</p>
-    <div class="row wrap"><button class="btn small" data-act="export" ${S.profile || loggedKeys().length ? '' : 'disabled'}>Download backup</button><label for="importFile" class="btn small ghost">Restore a backup</label></div></section>`;
+    <div class="row wrap"><button class="btn small" data-act="export" ${hasData ? '' : 'disabled'}>Download backup</button><label for="importFile" class="btn small ghost">Restore a backup</label></div></section>`;
+  h += `<section class="card"><h2>Move to the iPhone app</h2>
+    ${x.code ? `<p class="small">In the Macro Lens app, go to <b>Plan → Get from website</b> and type this code:</p>
+      <div class="xcode" aria-label="Transfer code ${x.code.split('').join(' ')}">${x.code}</div>
+      <p class="muted small">It works once, until ${new Date(x.until).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}. Your log stays in this browser too; the app adds it to anything already there.</p>
+      <div><button class="btn small ghost" data-act="xferDone">Done</button></div>`
+    : `<p class="muted small">Get a one-time code, then type it into the app. Your log is held on the Macro Lens server for up to 10 minutes and deleted as soon as the app picks it up.</p>
+      ${x.err ? `<p class="err">${esc(x.err)}</p>` : ''}
+      <div><button class="btn small primary" data-act="xferSend" ${hasData && !x.busy ? '' : 'disabled'}>${x.busy ? 'Getting a code…' : 'Get a transfer code'}</button></div>`}</section>`;
   if (S.profile || loggedKeys().length) {
     h += `<section class="card"><h2>Erase</h2>
       ${S.eraseAsk ? `<div class="row wrap"><span class="grow small"><b>Erase every meal, weigh-in and your plan?</b> This can't be undone.</span><button class="btn small ghost" data-act="eraseNo">Cancel</button><button class="btn small danger" data-act="eraseYes">Erase everything</button></div>` : `<div><button class="btn small danger" data-act="eraseAsk">Erase all data</button></div>`}</section>`;
@@ -1400,6 +1412,8 @@ document.addEventListener('click', e => {
     case 'eraseNo': S.eraseAsk = false; render(); break;
     case 'eraseYes': eraseAll(); break;
     case 'export': exportData(); break;
+    case 'xferSend': sendToApp(); break;
+    case 'xferDone': S.xfer = {busy: false, code: '', until: 0, err: ''}; render(); break;
     case 'refresh': {
       $('#refreshBtn').classList.add('spin1');
       // keep a meal you're in the middle of logging; otherwise reload the
@@ -1449,6 +1463,20 @@ function exportData() {
   a.href = URL.createObjectURL(blob); a.download = `macro-lens-backup-${todayKey()}.json`;
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+async function sendToApp() {
+  const x = S.xfer; if (x.busy) return;
+  x.busy = true; x.err = ''; render();
+  try {
+    const r = await fetch('/api/transfer', {method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({app: 'macro-lens', v: 1, exportedAt: new Date().toISOString(), profile: S.profile, weights: S.weights, days: S.days})});
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.code) throw new Error(j.error || 'failed');
+    x.code = j.code; x.until = Date.now() + (j.expiresIn || 600) * 1000;
+  } catch (e) {
+    x.err = e.message === 'too_large' ? 'Your log is too big to send this way. Use Download backup instead.' : "Couldn't get a code. Check your connection and try again.";
+  }
+  x.busy = false; if (S.view === 'plan') render();
 }
 async function importData(file) {
   try {
