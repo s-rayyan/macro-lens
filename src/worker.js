@@ -1,6 +1,6 @@
 // Cloudflare Worker: static files in ./public are served automatically by
 // Workers Static Assets; only /api/* reaches this code.
-import { estimate } from '../api/estimate.js';
+import { estimate } from '../functions/estimate.js';
 
 const SECURITY = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin' };
 const json = (data, status = 200, extra = {}) =>

@@ -78,7 +78,10 @@ button{cursor:pointer}
 .eyebrow{font-size:.7rem;font-weight:700;text-transform:uppercase;letter-spacing:.12em;color:var(--accent);display:flex;align-items:center;gap:6px}
 .eyebrow::before{content:"";width:14px;height:2px;border-radius:2px;background:currentColor;opacity:.7}
 .muted{color:var(--muted)}
-.xcode{font-family:var(--f-display);font-weight:800;font-size:2.1rem;letter-spacing:.18em;text-align:center;padding:12px;border-radius:14px;background:var(--surface-2);font-variant-numeric:tabular-nums;user-select:all;-webkit-user-select:all}
+.signed-out .tabs,.signed-out #refreshBtn{display:none}
+.signin{gap:16px;margin-top:6vh}
+.signin .btn{width:100%}
+.gmark{width:18px;height:18px;flex:none}
 .small{font-size:.82rem}
 .note{font-size:.84rem;color:var(--muted);background:var(--surface-2);border-radius:10px;padding:10px 12px}
 .note.warn{color:var(--warn)}
@@ -524,7 +527,7 @@ const S = {
   draft: null, form: null, formErr: '',
   coach: { text: '', busy: false, err: '', ctl: null },
   confirmDel: null, eraseAsk: false, wIn: '',
-  xfer: { busy: false, code: '', until: 0, err: '' },
+  user: null, authReady: false, fbFailed: false, syncState: '', signing: false, authErr: '', delAsk: false,
 };
 
 /* ---------- units ---------- */
@@ -538,6 +541,7 @@ const fmtW = (kg, d = 1) => `${wDisp(kg).toFixed(d)} ${wUnit()}`;
 /* ---------- persistence ---------- */
 const LS = 'macrolens.v1';
 function saveLocal() {
+  sync?.schedule();
   const write = () => localStorage.setItem(LS, JSON.stringify({profile:S.profile, weights:S.weights, days:S.days}));
   try { write(); return; } catch {}
   // storage full: drop photo thumbnails from the oldest days until it fits
@@ -566,13 +570,131 @@ function initRuntime() {
   S.loading = false;
   S.ai.state = 'ready'; S.ai.images = true;
   render();
+  initFirebase();
 }
 
-/* ---------- AI: calls this site's /api/estimate function (Google Gemini) ---------- */
+/* ---------- account + sync (Firebase) ---------- */
+const FB = 'https://www.gstatic.com/firebasejs/13.4.0/';
+const FB_CONFIG = {
+  apiKey: 'AIzaSyBa9_3aAaLl5T9gC6rFb47_Fxg4BgS5WBs', // identifies the project; it isn't a secret
+  authDomain: /\.(web\.app|firebaseapp\.com)$/.test(location.hostname) ? location.hostname : 'macro-lens-18f95.firebaseapp.com',
+  projectId: 'macro-lens-18f95', storageBucket: 'macro-lens-18f95.firebasestorage.app',
+  messagingSenderId: '829865877432', appId: '1:829865877432:web:414ee2d2331adb63f2794d',
+};
+const AI_URL = 'https://us-central1-macro-lens-18f95.cloudfunctions.net/estimate';
+const APPLE_SIGN_IN = false; // switch on once Sign in with Apple is set up (needs the paid Apple Developer account)
+const SYNC_KEY = 'macrolens.sync';
+let fb = null, sync = null;
+async function initFirebase() {
+  try {
+    const [app, auth, fs, sy] = await Promise.all([import(FB + 'firebase-app.js'), import(FB + 'firebase-auth.js'), import(FB + 'firebase-firestore.js'), import('./sync.js')]);
+    const a = app.initializeApp(FB_CONFIG);
+    fb = {auth, fs, sy, A: auth.getAuth(a), db: fs.getFirestore(a)};
+    auth.onAuthStateChanged(fb.A, onAuth);
+    // a sign-in redirect that can't finish would otherwise leave the page waiting forever
+    setTimeout(() => { if (!S.authReady) { S.authReady = true; render(); } }, 10000);
+  } catch (e) {
+    console.warn('Firebase failed to load', e);
+    S.fbFailed = true; S.authReady = true; render();
+  }
+}
+function onAuth(u) {
+  sync?.stop(); sync = null;
+  S.user = u ? {uid: u.uid, name: u.displayName || '', email: u.email || ''} : null;
+  S.authReady = true; S.signing = false;
+  if (u) {
+    S.syncState = 'syncing';
+    sync = fb.sy.createSync({
+      fs: fb.fs, db: fb.db, uid: u.uid,
+      getLog: () => ({profile: S.profile, weights: S.weights, days: S.days}),
+      setLog: l => { S.profile = l.profile; S.weights = l.weights; S.days = l.days; saveLocal(); softRender(); },
+      loadBase: () => JSON.parse(localStorage.getItem(SYNC_KEY) || 'null'),
+      saveBase: b => localStorage.setItem(SYNC_KEY, JSON.stringify(b)),
+      onStatus: st => { S.syncState = st.state; paintSync(); },
+    });
+    sync.start().catch(e => { console.warn('sync failed to start', e); S.syncState = 'error'; paintSync(); });
+  }
+  render();
+}
+function paintSync() {
+  const sy = $('#sync'); if (!sy) return;
+  const st = !S.user ? (S.fbFailed ? 'error' : '') : !navigator.onLine ? 'offline' : S.syncState;
+  sy.className = 'sync' + (st === 'synced' ? ' on' : '');
+  sy.lastElementChild.textContent = {synced: 'Synced', syncing: 'Syncing…', offline: 'Offline', error: 'Not synced'}[st] || 'This device';
+}
+window.addEventListener('online', paintSync);
+window.addEventListener('offline', paintSync);
+const authErrCopy = c => c === 'auth/popup-closed-by-user' || c === 'auth/cancelled-popup-request' || c === 'auth/user-cancelled' ? ''
+  : c === 'auth/unauthorized-domain' ? "This web address isn't set up for sign-in yet."
+  : c === 'auth/operation-not-allowed' ? "That way of signing in isn't switched on yet."
+  : c === 'auth/network-request-failed' ? "Couldn't reach Google. Check your connection and try again."
+  : c === 'auth/account-exists-with-different-credential' ? 'That email already has an account with a different sign-in. Use that one.'
+  : "Sign-in didn't work. Try again.";
+const providerFor = kind => {
+  const p = kind === 'apple' || kind === 'apple.com' ? new fb.auth.OAuthProvider('apple.com') : new fb.auth.GoogleAuthProvider();
+  if (p.providerId === 'apple.com') { p.addScope('email'); p.addScope('name'); }
+  return p;
+};
+async function signIn(kind) {
+  if (!fb) { toast("Couldn't reach Macro Lens. Check your connection and reload."); return; }
+  S.signing = true; S.authErr = ''; render();
+  try { await fb.auth.signInWithPopup(fb.A, providerFor(kind)); }
+  catch (e) {
+    console.warn('sign-in failed', e?.code, e);
+    if (e?.code === 'auth/popup-blocked') { try { await fb.auth.signInWithRedirect(fb.A, providerFor(kind)); return; } catch {} }
+    S.authErr = authErrCopy(e?.code || ''); S.signing = false; render();
+  }
+}
+function clearDevice() {
+  S.profile = null; S.weights = []; S.days = {}; S.draft = null; S.coach = {text: '', busy: false, err: '', ctl: null};
+  S.eraseAsk = false; S.delAsk = false; S.view = 'today'; S.date = todayKey();
+  try { localStorage.removeItem(LS); localStorage.removeItem(SYNC_KEY); } catch {}
+}
+async function signOutNow() {
+  if (sync?.pending()) { toast("Your last changes haven't uploaded yet. Check your connection and try again."); return; }
+  sync?.stop(); sync = null;
+  clearDevice(); // the log belongs to the account: it comes back when you sign in again
+  await fb.auth.signOut(fb.A).catch(() => {});
+  toast('Signed out');
+}
+async function deleteAccount() {
+  const u = fb?.A.currentUser; if (!u) return;
+  S.delAsk = false;
+  try {
+    await fb.auth.reauthenticateWithPopup(u, providerFor(u.providerData[0]?.providerId)); // Firebase needs a fresh sign-in for this
+    sync?.stop(); sync = null;
+    const {fs, db} = fb, ds = await fs.getDocs(fs.collection(db, 'users', u.uid, 'days'));
+    await Promise.all(ds.docs.map(d => fs.deleteDoc(d.ref)));
+    await fs.deleteDoc(fs.doc(db, 'users', u.uid));
+    await fb.auth.deleteUser(u);
+    clearDevice(); render(); toast('Account and data deleted');
+  } catch (e) {
+    const c = e?.code || '';
+    if (authErrCopy(c)) toast(c === 'auth/network-request-failed' ? authErrCopy(c) : "Couldn't delete your account. Try again."); // '' = they closed the sign-in window
+    if (!sync && fb.A.currentUser) onAuth(fb.A.currentUser); else render();
+  }
+}
+function vSignIn() {
+  if (S.fbFailed) return `<section class="card signin"><h2>Can't reach Macro Lens</h2><p class="muted">Check your connection, then try again.</p><button class="btn primary" data-act="reload">Try again</button></section>`;
+  const has = !!(S.profile || loggedKeys().length);
+  const g = `<svg class="gmark" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>`;
+  return `<section class="card signin">
+    <h2>${has ? 'Sign in to keep your log' : 'Sign in to Macro Lens'}</h2>
+    <p class="muted">${has ? 'Your meals, weigh-ins and plan from this browser move into your account, so they’re safe and show up in the iPhone app too.' : 'Your log is saved to your account, so it’s the same on the website and the iPhone app.'}</p>
+    <button class="btn" data-act="signInGoogle" ${S.signing ? 'disabled' : ''}>${g}Continue with Google</button>
+    ${APPLE_SIGN_IN ? `<button class="btn" data-act="signInApple" ${S.signing ? 'disabled' : ''}>Continue with Apple</button>` : ''}
+    ${S.authErr ? `<p class="err">${esc(S.authErr)}</p>` : ''}
+    <p class="muted small">Meal photos and descriptions go to Google Gemini for the estimate and aren't kept.</p>
+  </section>`;
+}
+
+/* ---------- AI: the Firebase Cloud Function 'estimate' (Google Gemini), signed-in users only ---------- */
 async function callAI(body, signal) {
   let r;
+  const token = await fb?.A.currentUser?.getIdToken().catch(() => null);
+  if (!token) throw {code: navigator.onLine ? 'sign_in' : 'offline'};
   try {
-    r = await fetch('/api/estimate', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body), signal});
+    r = await fetch(AI_URL, {method: 'POST', headers: {'content-type': 'application/json', authorization: 'Bearer ' + token}, body: JSON.stringify(body), signal});
   } catch (e) {
     throw {code: e?.name === 'AbortError' ? 'cancelled' : 'offline'};
   }
@@ -1121,22 +1243,17 @@ function vPlan() {
     <button class="btn primary" data-act="savePlan">${S.profile ? 'Save changes' : 'Start my plan'}</button>
   </section>`;
   h += `<p class="disclaimer">Targets are estimates from standard formulas. If you're pregnant, under 18 or managing a health condition, check them with a doctor.</p>`;
-  const x = S.xfer, hasData = !!(S.profile || loggedKeys().length);
-  if (x.code && Date.now() > x.until) { x.code = ''; x.err = 'That code ran out. Make a new one.'; }
-  h += `<section class="card"><h2>Your data</h2><p class="muted small">Your meals, weigh-ins and plan are saved in this browser only. Download a backup now and then, and restore it to move to another phone or browser.</p>
+  const hasData = !!(S.profile || loggedKeys().length);
+  if (S.user) h += `<section class="card"><h2>Account</h2><p class="small">Signed in as <b>${esc(S.user.email || S.user.name || 'you')}</b>. Your log syncs with the Macro Lens iPhone app.</p>
+    <div class="row wrap"><button class="btn small ghost" data-act="signOut">Sign out</button></div></section>`;
+  h += `<section class="card"><h2>Your data</h2><p class="muted small">Your meals, weigh-ins and plan are saved to your account. You can also download a copy, or restore one (it replaces what's there now).</p>
     <div class="row wrap"><button class="btn small" data-act="export" ${hasData ? '' : 'disabled'}>Download backup</button><label for="importFile" class="btn small ghost">Restore a backup</label></div></section>`;
-  h += `<section class="card"><h2>Move to the iPhone app</h2>
-    ${x.code ? `<p class="small">In the Macro Lens app, go to <b>Plan → Get from website</b> and type this code:</p>
-      <div class="xcode" aria-label="Transfer code ${x.code.split('').join(' ')}">${x.code}</div>
-      <p class="muted small">It works once, until ${new Date(x.until).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}. Your log stays in this browser too; the app adds it to anything already there.</p>
-      <div><button class="btn small ghost" data-act="xferDone">Done</button></div>`
-    : `<p class="muted small">Get a one-time code, then type it into the app. Your log is held on the Macro Lens server for up to 10 minutes and deleted as soon as the app picks it up.</p>
-      ${x.err ? `<p class="err">${esc(x.err)}</p>` : ''}
-      <div><button class="btn small primary" data-act="xferSend" ${hasData && !x.busy ? '' : 'disabled'}>${x.busy ? 'Getting a code…' : 'Get a transfer code'}</button></div>`}</section>`;
   if (S.profile || loggedKeys().length) {
     h += `<section class="card"><h2>Erase</h2>
-      ${S.eraseAsk ? `<div class="row wrap"><span class="grow small"><b>Erase every meal, weigh-in and your plan?</b> This can't be undone.</span><button class="btn small ghost" data-act="eraseNo">Cancel</button><button class="btn small danger" data-act="eraseYes">Erase everything</button></div>` : `<div><button class="btn small danger" data-act="eraseAsk">Erase all data</button></div>`}</section>`;
+      ${S.eraseAsk ? `<div class="row wrap"><span class="grow small"><b>Erase every meal, weigh-in and your plan, here and in the app?</b> This can't be undone.</span><button class="btn small ghost" data-act="eraseNo">Cancel</button><button class="btn small danger" data-act="eraseYes">Erase everything</button></div>` : `<div><button class="btn small danger" data-act="eraseAsk">Erase all data</button></div>`}</section>`;
   }
+  if (S.user) h += `<section class="card"><h2>Delete account</h2><p class="muted small">Deletes your account and everything in it. You'll be asked to sign in once more to confirm.</p>
+    ${S.delAsk ? `<div class="row wrap"><span class="grow small"><b>Delete your account and all its data?</b> This can't be undone.</span><button class="btn small ghost" data-act="delNo">Cancel</button><button class="btn small danger" data-act="delYes">Delete account</button></div>` : `<div><button class="btn small danger" data-act="delAsk">Delete account</button></div>`}</section>`;
   return h;
 }
 function paceButtons(f, dir) {
@@ -1161,13 +1278,13 @@ function followToday() {
 }
 function render() {
   followToday();
+  document.body.classList.toggle('signed-out', S.authReady && !S.user);
+  if (S.authReady && !S.user) { $('#view').innerHTML = vSignIn(); paintSync(); return; }
   const v = S.view;
   const html = v === 'today' ? vToday() : v === 'log' ? vLog() : v === 'progress' ? vProgress() : v === 'goals' ? vGoals() : vPlan();
   $('#view').innerHTML = html;
   document.querySelectorAll('.tab').forEach(b => { if (b.dataset.v === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
-  const sy = $('#sync');
-  sy.className = 'sync';
-  sy.lastElementChild.textContent = 'Saved on this device';
+  paintSync();
   const drop = $('#drop');
   if (drop) {
     drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
@@ -1192,7 +1309,7 @@ document.addEventListener('focusout', () => setTimeout(() => {
 let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 2600); }
 function go(v) {
-  if (v === 'plan') { S.form = formFromProfile(); S.formErr = ''; S.eraseAsk = false; }
+  if (v === 'plan') { S.form = formFromProfile(); S.formErr = ''; S.eraseAsk = false; S.delAsk = false; }
   if (v === 'log' && S.view !== 'log' && S.draft?.edit) S.draft = newDraft('photo'); // left an edit unsaved: Snap starts fresh
   if (v === 'log' && S.draft && S.draft.status === 'analyzing') { /* keep running */ }
   else if (v === 'log' && !S.draft) S.draft = newDraft('photo');
@@ -1249,6 +1366,7 @@ const ERR = {
   refused: "Gemini couldn't estimate this one. Try a different photo or describe the meal.",
   no_food: "No food found in that photo. Try a closer shot of the plate, or add a note saying what it is.",
   invalid_json: "The estimate came back garbled. Try again.",
+  sign_in: "Sign in again to get estimates. You can still enter meals by hand.",
   offline: "You're offline. Connect to the internet to get an estimate, or enter the numbers yourself.",
 };
 const errCopy = code => ERR[code] || 'Something interrupted the estimate. Check your connection and try again.';
@@ -1412,8 +1530,13 @@ document.addEventListener('click', e => {
     case 'eraseNo': S.eraseAsk = false; render(); break;
     case 'eraseYes': eraseAll(); break;
     case 'export': exportData(); break;
-    case 'xferSend': sendToApp(); break;
-    case 'xferDone': S.xfer = {busy: false, code: '', until: 0, err: ''}; render(); break;
+    case 'signInGoogle': signIn('google'); break;
+    case 'signInApple': signIn('apple'); break;
+    case 'signOut': signOutNow(); break;
+    case 'delAsk': S.delAsk = true; render(); break;
+    case 'delNo': S.delAsk = false; render(); break;
+    case 'delYes': deleteAccount(); break;
+    case 'reload': location.reload(); break;
     case 'refresh': {
       $('#refreshBtn').classList.add('spin1');
       // keep a meal you're in the middle of logging; otherwise reload the
@@ -1455,6 +1578,7 @@ function savePlan() {
 function eraseAll() {
   S.profile = null; S.weights = []; S.days = {}; S.eraseAsk = false; S.draft = null; S.coach = {text: '', busy: false, err: '', ctl: null};
   try { localStorage.removeItem(LS); } catch {}
+  sync?.schedule();
   S.view = 'today'; render(); toast('All data erased');
 }
 function exportData() {
@@ -1463,20 +1587,6 @@ function exportData() {
   a.href = URL.createObjectURL(blob); a.download = `macro-lens-backup-${todayKey()}.json`;
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-}
-async function sendToApp() {
-  const x = S.xfer; if (x.busy) return;
-  x.busy = true; x.err = ''; render();
-  try {
-    const r = await fetch('/api/transfer', {method: 'POST', headers: {'content-type': 'application/json'},
-      body: JSON.stringify({app: 'macro-lens', v: 1, exportedAt: new Date().toISOString(), profile: S.profile, weights: S.weights, days: S.days})});
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j.code) throw new Error(j.error || 'failed');
-    x.code = j.code; x.until = Date.now() + (j.expiresIn || 600) * 1000;
-  } catch (e) {
-    x.err = e.message === 'too_large' ? 'Your log is too big to send this way. Use Download backup instead.' : "Couldn't get a code. Check your connection and try again.";
-  }
-  x.busy = false; if (S.view === 'plan') render();
 }
 async function importData(file) {
   try {

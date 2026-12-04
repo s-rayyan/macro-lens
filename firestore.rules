@@ -1,0 +1,17 @@
+rules_version = '2';
+// Each person can read and write only their own log:
+//   users/{uid}             profile + weigh-ins
+//   users/{uid}/days/{date} that day's meals (date is YYYY-MM-DD)
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{uid} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+      match /days/{day} {
+        allow read, delete: if request.auth != null && request.auth.uid == uid;
+        allow create, update: if request.auth != null && request.auth.uid == uid
+          && day.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && request.resource.data.meals is list;
+      }
+    }
+  }
+}
