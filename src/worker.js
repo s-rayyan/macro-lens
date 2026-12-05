@@ -1,8 +1,17 @@
 // Cloudflare Worker: static files in ./public are served automatically by
 // Workers Static Assets; only /api/* reaches this code.
 import { estimate } from '../functions/estimate.js';
+import { verifyIdToken } from './firebase-auth.js';
 
 const SECURITY = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin' };
+// Pages that may call /api/estimate from another address (the iPhone app isn't a browser, so CORS doesn't apply to it)
+const ORIGINS = [/^https:\/\/macro-lens-18f95\.(web\.app|firebaseapp\.com)$/, /^http:\/\/(localhost|127\.0\.0\.1):\d+$/];
+function cors(request) {
+  const origin = request.headers.get('origin');
+  if (!origin || !ORIGINS.some(o => o.test(origin))) return { vary: 'origin' };
+  return { 'access-control-allow-origin': origin, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'POST', 'access-control-max-age': '86400', vary: 'origin' };
+}
+
 const json = (data, status = 200, extra = {}) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', ...SECURITY, ...extra } });
 
@@ -52,12 +61,19 @@ export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
     if (pathname === '/api/estimate') {
-      if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' });
-      if (Number(request.headers.get('content-length') || 0) > 6e6) return json({ error: 'too_large' }, 413);
+      const h = cors(request);
+      if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: h });
+      if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST', ...h });
+      // only people signed in to Macro Lens (Firebase Auth) can use the AI
+      const token = /^Bearer (.+)$/.exec(request.headers.get('authorization') || '')?.[1];
+      let uid = null;
+      try { uid = await verifyIdToken(token); } catch (e) { console.warn('token check failed', e); return json({ error: 'unavailable' }, 503, h); }
+      if (!uid) return json({ error: 'sign_in' }, 401, h);
+      if (Number(request.headers.get('content-length') || 0) > 6e6) return json({ error: 'too_large' }, 413, h);
       let body = {};
       try { body = await request.json(); } catch {}
       const { status, data } = await estimate(body, env);
-      return json(data, status);
+      return json(data, status, { 'cache-control': 'no-store', ...h });
     }
     if (pathname === '/api/transfer' || pathname === '/api/transfer/claim') {
       if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' });

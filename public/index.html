@@ -581,7 +581,9 @@ const FB_CONFIG = {
   projectId: 'macro-lens-18f95', storageBucket: 'macro-lens-18f95.firebasestorage.app',
   messagingSenderId: '829865877432', appId: '1:829865877432:web:414ee2d2331adb63f2794d',
 };
-const AI_URL = 'https://us-central1-macro-lens-18f95.cloudfunctions.net/estimate';
+// The AI runs on the Cloudflare Worker, which holds the Gemini key and checks the Firebase sign-in.
+// (functions/ has the same thing as a Firebase Cloud Function, for when the project is on the Blaze plan.)
+const AI_URL = 'https://macro-lens.rayyan0641.workers.dev/api/estimate';
 const APPLE_SIGN_IN = false; // switch on once Sign in with Apple is set up (needs the paid Apple Developer account)
 const SYNC_KEY = 'macrolens.sync';
 let fb = null, sync = null;
